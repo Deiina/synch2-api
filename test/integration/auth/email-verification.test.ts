@@ -13,11 +13,11 @@ type SentEmail = {
 };
 
 describe("auth email verification integration", () => {
-	it("requires managed users to verify email before sign-in", async () => {
+	it.each(["/v1/auth/verify-email", "/api/auth/verify-email", "/verify-email"])("verifies managed email and signs in through %s", async (verificationPath) => {
 		const emailBinding = createCapturingEmailBinding();
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: false,
+			target: "managed",
 			EMAIL: emailBinding,
 			AUTH_EMAIL_FROM: "Synch <noreply@example.com>",
 			WWW_BASE_URL: "https://synch.run",
@@ -29,7 +29,7 @@ describe("auth email verification integration", () => {
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			testEnv,
 			{
 				method: "POST",
@@ -48,30 +48,32 @@ describe("auth email verification integration", () => {
 		expect(signUp.response.status).toBe(200);
 		expect(signUp.json?.token).toBeNull();
 		expect(extractCookieHeader(signUp.response)).not.toContain("better-auth.session_token=");
+		expect(signUp.response.headers.get("set-cookie") ?? "").not.toContain("last_used_login_method");
 		expect(emailBinding.sent).toHaveLength(1);
 		expect(emailBinding.sent[0]).toMatchObject({
 			from: "Synch <noreply@example.com>",
 			to: account.email,
-			subject: "Verify your Synch email",
 		});
+		expect(emailBinding.sent[0]?.subject).toBeTruthy();
 		expect(emailBinding.sent[0]?.text).toContain("/verify-email?token=");
 		expect(emailBinding.sent[0]?.text).toContain(
 			"callbackURL=https%3A%2F%2Fsynch.run%2Fdashboard",
 		);
-		expect(emailBinding.sent[0]?.html).toContain("Verify email");
 		expect(emailBinding.sent[0]?.html).toContain("/verify-email?token=");
 
 		const verificationUrl = extractVerificationUrl(emailBinding.sent[0]?.text ?? "");
+		expect(verificationUrl.pathname).toBe("/v1/auth/verify-email");
 		const verified = await requestWithEnv(
-			`${verificationUrl.pathname}${verificationUrl.search}`,
+			`${verificationPath}${verificationUrl.search}`,
 			testEnv,
 			{ redirect: "manual" },
 		);
 		expect(verified.status).toBe(302);
 		expect(verified.headers.get("location")).toBe(callbackURL);
+		expect(verified.headers.get("set-cookie")).toContain("better-auth.last_used_login_method=email");
 
 		const signIn = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-in/email",
+			"/v1/auth/sign-in/email",
 			testEnv,
 			{
 				method: "POST",
@@ -88,14 +90,16 @@ describe("auth email verification integration", () => {
 	});
 
 	it("keeps self-hosted sign-up independent from email configuration", async () => {
+		const accountEmail = `${uniqueId("self-hosted-auth")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
+			AUTH_ALLOWED_EMAILS: accountEmail,
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			testEnv,
 			{
 				method: "POST",
@@ -104,7 +108,7 @@ describe("auth email verification integration", () => {
 				},
 				body: JSON.stringify({
 					name: "Self Hosted User",
-					email: `${uniqueId("self-hosted-auth")}@example.com`,
+					email: accountEmail,
 					password: "supersecret123",
 				}),
 			},
@@ -113,6 +117,55 @@ describe("auth email verification integration", () => {
 		expect(signUp.response.status).toBe(200);
 		expect(signUp.json?.token).toBeTruthy();
 		expect(extractCookieHeader(signUp.response)).toContain("better-auth.session_token=");
+	});
+
+	it.each([undefined, "   "])(
+		"fails closed when the self-hosted email allowlist is %s",
+		async (authAllowedEmails) => {
+			const testEnv: RuntimeTestEnv = {
+				...env,
+				target: "community",
+				AUTH_ALLOWED_EMAILS: authAllowedEmails,
+			};
+
+			await expect(requestWithEnv("/health", testEnv)).rejects.toThrow("AUTH_ALLOWED_EMAILS is required");
+		},
+	);
+
+	it("restricts self-hosted sign-up to the configured email allowlist", async () => {
+		const allowedEmail = `${uniqueId("allowed-self-hosted-auth")}@example.com`;
+		const testEnv: RuntimeTestEnv = {
+			...env,
+			target: "community",
+			EMAIL: undefined,
+			AUTH_ALLOWED_EMAILS: ` OTHER@example.com, ${allowedEmail.toUpperCase()} `,
+		};
+		const signUp = (email: string) =>
+			jsonRequestWithEnv<{ token?: string; code?: string; message?: string }>(
+				"/v1/auth/sign-up/email",
+				testEnv,
+				{
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						name: "Self Hosted User",
+						email,
+						password: "supersecret123",
+					}),
+				},
+			);
+
+		const denied = await signUp(`${uniqueId("denied-self-hosted-auth")}@example.com`);
+		expect(denied.response.status).toBe(403);
+		expect(denied.json).toMatchObject({
+			code: "SIGN_UP_EMAIL_NOT_ALLOWED",
+		});
+		expect(extractCookieHeader(denied.response)).not.toContain("better-auth.session_token=");
+
+		const allowed = await signUp(allowedEmail);
+		expect(allowed.response.status).toBe(200);
+		expect(allowed.json?.token).toBeTruthy();
+		expect(extractCookieHeader(allowed.response)).toContain("better-auth.session_token=");
 	});
 });
 

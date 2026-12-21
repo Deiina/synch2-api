@@ -43,6 +43,48 @@
       "when": 1777722425613,
       "tag": "0005_clever_killer_shrike",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1785975363807,
+      "tag": "0006_jazzy_rage",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1786857725150,
+      "tag": "0007_aberrant_logan",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1790557279952,
+      "tag": "0008_sync_access_revocations",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797081661541,
+      "tag": "0009_pack_uuid_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797296383836,
+      "tag": "0010_sync_v3_objects",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797756043283,
+      "tag": "0011_read_transfer_root",
+      "breakpoints": true
     }
   ]
 }

@@ -1,13 +1,11 @@
 import { expect } from "vitest";
 
-import { createRuntimeApp } from "../../../src/runtime";
+import type { ManagedEnv } from "../../../src/deploy/targets/cloudflare-managed/config";
+import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
 
-export type RuntimeTestEnv = Omit<Env, "AUTH_EMAIL_FROM" | "DEV_MODE" | "EMAIL"> & {
-	EMAIL?: SendEmail;
-	AUTH_EMAIL_FROM?: string;
-	DEV_MODE?: boolean | string;
-	WWW_BASE_URL?: string;
-};
+import { createCommunityApp } from "../../../src/deploy/targets/cloudflare-community/worker";
+
+export type RuntimeTestEnv = ManagedEnv & { target?: "managed" | "community" };
 
 export function expectDeviceVerificationUrl(value: string | undefined): URL {
 	expect(value).toBeTruthy();
@@ -47,5 +45,6 @@ export async function requestWithEnv(
 		headers,
 	});
 
-	return await createRuntimeApp(testEnv, request).fetch(request);
+	const createApp = testEnv.target === "community" ? createCommunityApp : createManagedApp;
+	return await createApp(testEnv, request).fetch(request);
 }

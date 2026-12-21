@@ -2,21 +2,41 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createQueueConsumer } from "../../src/runtime";
-import {
-	getSubscriptionPlanPolicy,
-	type SubscriptionPlanPolicy,
-} from "../../src/subscription/policy";
-import { signUpAndCreateVault } from "../helpers/api";
+import { createQueueConsumer } from "../../src/deploy/targets/cloudflare-managed/queue";
+import { getSubscriptionPlanPolicy } from "../../src/server/modules/subscription/policy";
+import { initializeCoordinatorState, signUpAndCreateVault } from "../helpers/api";
+import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
+import { DrizzleBillingStore } from "../../src/server/modules/billing/storage/drizzle";
 
 describe("subscription policy refresh integration", () => {
+	it("rolls back a subscription when its billing customer belongs to another organization", async () => {
+		const first = await signUpAndCreateVault();
+		const second = await signUpAndCreateVault();
+		const store = new DrizzleBillingStore(createDb(env.DB));
+		const input = {
+			id: "isolated-sub-1", productId: "test-plus-monthly", organizationId: first.organizationId,
+			polarCustomerId: "isolated-customer", polarSubscriptionId: "isolated-polar-sub-1",
+			polarCheckoutId: null, status: "active", periodStart: new Date(),
+			periodEnd: new Date(Date.now() + 86400000), cancelAtPeriodEnd: false,
+		};
+		await store.upsertPolarSubscription(input);
+
+		await expect(store.upsertPolarSubscription({
+			...input, id: "isolated-sub-2", polarSubscriptionId: "isolated-polar-sub-2", organizationId: second.organizationId,
+		})).rejects.toThrow("UNIQUE constraint failed: organization.polar_customer_id");
+
+		expect(await store.readOrganizationSubscriptionStatuses(second.organizationId)).toEqual([]);
+		expect(await store.readOrganizationPolarCustomerId(second.organizationId)).toBeNull();
+		expect(await store.readOrganizationPolarCustomerId(first.organizationId)).toBe("isolated-customer");
+	});
+
 	it("applies changed subscription policy limits to active vault durable object state", async () => {
 		const starterProductId = "polar-product-starter";
 		const primary = await signUpAndCreateVault("Policy refresh vault");
 		const freePolicy = getSubscriptionPlanPolicy("free");
 		const starterPolicy = getSubscriptionPlanPolicy("starter");
 
-		await initializeVaultPolicyState(primary.vaultId, freePolicy);
+		await initializeCoordinatorState(primary.vaultId, freePolicy.limits);
 		await upsertSubscription({
 			organizationId: primary.organizationId,
 			productId: starterProductId,
@@ -50,36 +70,6 @@ describe("subscription policy refresh integration", () => {
 		expect(message.retry).not.toHaveBeenCalled();
 	});
 });
-
-async function initializeVaultPolicyState(
-	vaultId: string,
-	policy: SubscriptionPlanPolicy,
-): Promise<void> {
-	const stub = env.SYNC_COORDINATOR.getByName(vaultId);
-	await runInDurableObject(stub, async (_instance, state) => {
-		state.storage.sql.exec(
-			`
-			INSERT INTO coordinator_state (
-				id,
-				vault_id,
-				storage_limit_bytes,
-				max_file_size_bytes,
-				version_history_retention_days
-			)
-			VALUES (1, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET
-				vault_id = excluded.vault_id,
-				storage_limit_bytes = excluded.storage_limit_bytes,
-				max_file_size_bytes = excluded.max_file_size_bytes,
-				version_history_retention_days = excluded.version_history_retention_days
-			`,
-			vaultId,
-			policy.limits.storageLimitBytes,
-			policy.limits.maxFileSizeBytes,
-			policy.limits.versionHistoryRetentionDays,
-		);
-	});
-}
 
 async function readVaultPolicyState(
 	vaultId: string,
